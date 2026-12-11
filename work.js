@@ -1,6 +1,6 @@
 // Work: four systems. Scrolling puts each one together, then runs it; its steps zoom in on one part at a time.
 import { createStage, THREE, $, C, clamp, lerp, easeOut, easeInOut, reduce } from './stage.js';
-import { merge } from './models.js';
+import { takeApart, arrive } from './assemble.js';
 
 const S = await createStage();
 if (S) {
@@ -315,36 +315,13 @@ if (S) {
   /* ---------- putting a system together: its parts rise out of the floor and lock into place ---------- */
   const islands = [A, B, Cg, D], sims = [updateA, updateB, updateC, updateD];
   const TAKES = 1.15, SPREAD = 1.45, BUILT = TAKES + SPREAD; // seconds for one part, between the first and the last, and in all
-  const hash = (n) => { const x = Math.sin(n * 91.7) * 4373.1; return (x - Math.floor(x)) * 2 - 1; };
-  // a merged machine split back into a few big parts, each carrying the small ones nearest to it
-  function split(src) {
-    const boxes = src.map((s) => { if (!s.geometry.boundingBox) s.geometry.computeBoundingBox(); return s.geometry.boundingBox.clone().applyMatrix4(s.matrix); });
-    const size = V(0, 0, 0), mid = V(0, 0, 0), volume = boxes.map((b) => { b.getSize(size); return size.x * size.y * size.z; });
-    const seeds = src.map((_, i) => i).sort((a, b) => volume[b] - volume[a]).slice(0, 6), parts = new Map(seeds.map((i) => [i, []]));
-    src.forEach((s, i) => {
-      boxes[i].getCenter(mid);
-      parts.get(seeds.includes(i) ? i : seeds.reduce((best, k) => (boxes[k].distanceToPoint(mid) < boxes[best].distanceToPoint(mid) ? k : best))).push(s);
-    });
-    return [...parts].map(([i, list]) => {
-      const g = new THREE.Group(), by = new Map(); boxes[i].getCenter(g.position);
-      const shift = new THREE.Matrix4().makeTranslation(-g.position.x, -g.position.y, -g.position.z);
-      list.forEach((s) => by.set(s.material, [...(by.get(s.material) ?? []), [s.geometry, shift.clone().multiply(s.matrix)]]));
-      by.forEach((ps, m) => add(merge(ps), m, 0, 0, 0, g));
-      return g;
-    });
-  }
   const builds = islands.map((isl, n) => {
     const parts = [], whole = [];
     for (const o of [...isl.children]) {
       if (o === isl.userData.live || o.material?.transparent) continue; // the lettering on the floor is always there
-      const pieces = o.userData.src ? split(o.userData.src) : null;
-      if (pieces) { whole.push(...o.children); o.add(...pieces); }
-      for (const p of pieces ?? [o]) {
-        const i = n * 50 + parts.length, home = p.position.clone(), out = pieces ? V(home.x, 0, home.z) : V(0, 0, 0);
-        if (out.length() < 0.2) out.set(hash(i), 0, hash(i + 0.5));
-        out.setLength(0.9 + 0.4 * hash(i + 0.2)).setY(1.1 + 0.5 * hash(i + 0.7));
-        parts.push({ p, home, out, only: !!pieces, tilt: pieces && [hash(i + 0.1) * 0.6, hash(i + 0.3) * 0.9, hash(i + 0.4) * 0.6], order: o.position.x + (pieces ? home.x * 0.3 + home.y * 0.8 : home.y) });
-      }
+      const solid = [...o.children], got = takeApart(o, n * 50 + parts.length);
+      if (got[0].only) whole.push(...solid);
+      for (const q of got) parts.push({ ...q, order: o.position.x + (q.only ? q.home.x * 0.3 + q.home.y * 0.8 : q.home.y) });
     }
     parts.sort((a, b) => a.order - b.order).forEach((q, i, all) => { q.delay = (i / (all.length - 1)) * SPREAD; });
     return { t: reduce ? BUILT : -n * 0.4, shown: null, parts, whole, live: isl.userData.live };
@@ -357,11 +334,9 @@ if (S) {
     b.live.visible = done;
     b.whole.forEach((o) => { o.visible = done; });
     for (const q of b.parts) {
-      const t = span(b.t, q.delay, q.delay + TAKES), rise = easeOut(Math.min(1, t / 0.5)), lock = easeInOut(span(t, 0.42, 1));
+      const t = span(b.t, q.delay, q.delay + TAKES);
+      arrive(q, t);
       q.p.visible = done ? !q.only : t > 0;
-      q.p.position.copy(q.home).addScaledVector(q.out, 1 - lock);
-      q.p.position.y -= (1 - rise) * (q.home.y + q.out.y + 2);
-      if (q.tilt) q.p.rotation.set(...q.tilt.map((r) => r * (1 - lock)));
     }
     return done;
   }

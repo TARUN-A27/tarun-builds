@@ -357,7 +357,7 @@ export async function createStage() {
   };
 
   // stops: { el, look, off, fx, fy, mfy, end } — camera pose plus where the scene sits in the frame
-  api.run = function run(rawStops, update, HOLD = 0.12) { // HOLD: each stop holds still for this much of the scroll at either end
+  api.run = async function run(rawStops, update, HOLD = 0.12) { // HOLD: each stop holds still for this much of the scroll at either end
     const stops = rawStops.map((s) => ({ el: s.el, end: s.end, look: new THREE.Vector3(...s.look), off: new THREE.Vector3(...s.off), f: new THREE.Vector3(s.fx ?? -0.23, s.fy ?? 0.06, typeof s.mfy === 'function' ? 0 : s.mfy ?? 0.25), mfy: s.mfy }));
     let centers = [], narrow = false, zoom = 1;
     const measure = () => { // a stop too near the bottom to reach the middle of the screen counts as reached at the end of the page
@@ -412,6 +412,10 @@ export async function createStage() {
     resize(); target(); look.copy(tLook); off.copy(tOff); F.copy(tF);
 
     if (!reduce) glide();
+    // the graphics chip gets every material ready side by side, for the screen and for the blur, while the page stays free to scroll
+    const prepare = (t) => { renderer.setRenderTarget(t); return renderer.compileAsync(scene, camera); };
+    const prepared = [prepare(rtFull), prepare(null)];
+    await Promise.all(prepared).catch(() => {});
     warmUp();
     let onScreen = true;
     new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; }).observe($('.stage-wrap'));
@@ -445,6 +449,7 @@ export async function createStage() {
       rim.position.set(look.x - 6, 7, look.z - 10); rim.target.position.copy(look);
       if (nFrame++ % TIERS[tier].shadowEvery === 0) renderer.shadowMap.needsUpdate = true;
       render(dt);
+      document.documentElement.classList.add('drawn');
     });
   };
   return api;

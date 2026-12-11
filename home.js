@@ -1,7 +1,8 @@
 // Home: a live automation workflow. Eight kinds of work come in on the left, run through AI, company data,
 // rules and (when it matters) a person, and finish as eight kinds of result on the right.
-import { createStage, THREE, $, C, reduce } from './stage.js';
+import { createStage, THREE, $, C, reduce, clamp } from './stage.js';
 import { merge } from './models.js';
+import { takeApart, arrive } from './assemble.js';
 
 /* ---------- the workflow, as data ---------- */
 const NODES = {
@@ -124,9 +125,9 @@ if (S) {
     const m = new THREE.MeshStandardMaterial({ color: C.lane, roughness: 0.8 });
     // the pipe with a collar where it meets each block
     const collar = (p, d) => { const c = new THREE.CylinderGeometry(0.085, 0.085, 0.12, 16); return [c, new THREE.Matrix4().compose(p.clone().addScaledVector(d, 0.04), new THREE.Quaternion().setFromUnitVectors(UP, d), ONE)]; };
-    const tube = new THREE.Mesh(merge([[new THREE.TubeGeometry(curve, 48, 0.045, 10), new THREE.Matrix4()], collar(p0, d0), collar(p3, d3)]), m);
+    const tube = new THREE.Mesh(merge([collar(p0, d0), [new THREE.TubeGeometry(curve, 48, 0.045, 10), new THREE.Matrix4()], collar(p3, d3)]), m);
     tube.receiveShadow = true; scene.add(tube);
-    pipes[k] = { curve, m, mesh: tube, len: curve.getLength(), lit: 0 };
+    pipes[k] = { a, b, curve, m, mesh: tube, len: curve.getLength(), lit: 0 };
   }
 
   /* ---------- runs: packets travelling the pipes ---------- */
@@ -182,11 +183,54 @@ if (S) {
   scene.traverse((o) => { if (o.isMesh && o.userData.id && (TRIGGERS.includes(o.userData.id) || o.userData.id === 'approve')) pickable.push(o); });
   S.onTap(() => {
     const id = S.pick(pickable)?.object.userData.id; if (!id) return;
+    if (building) assemble(99); // can't wait: finish it now
     if (id === 'approve') {
       if (waitingUser) { const r = RECIPES[waitingUser.ri]; waitingUser.wait = 0; waitingUser = null; say(r.text + ' Approved.'); }
       bump('approve', BLUE);
     } else runTrigger(id);
   });
+
+  /* ---------- on arrival: the blocks come together from left to right, then get wired up ---------- */
+  const LOCKED = 1.25, COLLAR = 192, RING = 60; // seconds for a block; a collar's and one slice of pipe's points
+  let building = !reduce, clock = 0;
+  const plugGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.22, 16);
+  if (building) {
+    Object.values(node).forEach((n, i) => {
+      n.start = ((n.x - TX) / (RX - TX)) * 0.9 + ((n.z - z0) / ZS) * 0.06;
+      n.solid = n.g.children.filter((o) => o !== n.l);
+      n.parts = takeApart(n.g, i * 7).sort((a, b) => a.home.y - b.home.y);
+      n.parts.forEach((q) => { q.out.x *= 0.3; q.out.z *= 0.25; q.tilt = q.tilt.map((r, j) => r * [0.5, 0.22, 0.3][j]); }); // the rows are close together
+      n.solid.forEach((o) => { o.visible = false; });
+      n.shown = 0;
+    });
+    for (const p of Object.values(pipes)) {
+      p.start = Math.max(p.a.start, p.b.start) + LOCKED;
+      p.takes = 0.35 + p.len * 0.07;
+      p.plug = new THREE.Mesh(plugGeo, M.blue); scene.add(p.plug); p.grown = 0;
+    }
+  }
+  function assemble(dt) {
+    clock += dt; building = false;
+    for (const n of Object.values(node)) {
+      const t = clock - n.start;
+      n.shown = clamp((t - LOCKED + 0.2) / 0.3, 0, 1);
+      if (n.shown < 1) building = true;
+      if (!n.parts) continue;
+      n.parts.forEach((q, k) => arrive(q, clamp(t - k * 0.05, 0, 1)));
+      if (t < LOCKED) continue;
+      n.parts.forEach((q) => { q.p.removeFromParent(); q.p.children.forEach((o) => o.geometry.dispose()); });
+      n.parts = null; n.solid.forEach((o) => { o.visible = true; }); n.liftV = 1.4;
+    }
+    for (const p of Object.values(pipes)) {
+      if (p.grown === 1) continue;
+      p.grown = clamp((clock - p.start) / p.takes, 0, 1);
+      const slices = Math.round(p.grown * 48), on = p.grown > 0 && p.grown < 1;
+      p.mesh.visible = p.grown > 0; p.plug.visible = on;
+      p.mesh.geometry.setDrawRange(0, p.grown === 1 ? Infinity : COLLAR + slices * RING);
+      if (on) { p.curve.getPointAt(slices / 48, p.plug.position); p.plug.quaternion.setFromUnitVectors(UP, p.curve.getTangentAt(slices / 48)); }
+      if (p.grown < 1) building = true; else { p.plug.removeFromParent(); bump(p.b.id, p.b.id === 'flag' ? FLAG : BLUE); p.b.liftV = p.b.flash = 0.6; }
+    }
+  }
 
   /* ---------- scroll stops ---------- */
   const problems = [...document.querySelectorAll('.problem')];
@@ -230,6 +274,7 @@ if (S) {
   const PAPER = new THREE.Color(C.paper), LIT = new THREE.Color(0x56606f), OFF = new THREE.Color(0x121418), LANE = new THREE.Color(C.lane);
   S.run(stops, (dt) => {
     const stop = Math.min(S.active, POOLS.length - 1), pool = POOLS[stop];
+    if (building) assemble(dt * (stop ? 2.5 : 1));
     focusT -= dt;
     const lit = focus !== null && focusT > 0 ? routeSet([focus]) : stop > 1 ? sets[stop] : null;
     if (stop !== layerStop) { layerStop = stop; updateLayers(stop); }
@@ -238,7 +283,7 @@ if (S) {
     for (const p of packets) { const r = RECIPES[p.ri].route; p.mesh.visible = stop < 2 || !S.ended && sets[stop].p.has(key(r[p.seg], r[p.seg + 1] ?? r[p.seg])); }
 
     // keep work flowing
-    if (!reduce && (spawnT -= dt) <= 0) { spawnT = stop > 1 ? 0.9 : 0.55; launch(pool[Math.floor(Math.random() * pool.length)]); }
+    if (!reduce && !building && (spawnT -= dt) <= 0) { spawnT = stop > 1 ? 0.9 : 0.55; launch(pool[Math.floor(Math.random() * pool.length)]); }
     for (let i = packets.length - 1; i >= 0; i--) if (!step(packets[i], dt)) { packets[i].mesh.removeFromParent(); packets.splice(i, 1); }
 
     // hover
@@ -254,7 +299,7 @@ if (S) {
       n.flash = Math.max(0, n.flash - dt * 1.4);
       for (const [m, c] of n.paints) m.color.copy(c).lerp(DIM, n.dim * 0.95);
       n.m.color.lerp(n.flashC, n.flash * (1 - n.dim));
-      n.l.material.opacity = 1 - n.dim * 0.8;
+      n.l.material.opacity = (1 - n.dim * 0.8) * (n.shown ?? 1);
     }
     button.color.copy(waitingUser ? BLUE : PAPER).lerp(DIM, node.approve.dim * 0.95);
     for (const [kk, p] of Object.entries(pipes)) {
